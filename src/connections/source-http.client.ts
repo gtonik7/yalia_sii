@@ -17,10 +17,28 @@ export interface SourceRequest {
 const REQUEST_TIMEOUT_MS = 60_000;
 
 /**
+ * Tablas que el sistema externo anuncia en la respuesta de la prueba de conexión:
+ * el body es directamente el array de plantillas, o un objeto con `tables: [...]`.
+ * null = la respuesta no trae tablas.
+ */
+export function extractAnnouncedTables(data: unknown): unknown[] | null {
+  if (Array.isArray(data)) return data;
+  const tables = data && typeof data === 'object' ? (data as Record<string, unknown>).tables : undefined;
+  return Array.isArray(tables) ? tables : null;
+}
+
+/**
  * Cabeceras que lleva toda petición salvo que la conexión las sobrescriba en
  * `defaultHeaders`. Se publican también en capabilities para que el form las precargue.
  */
 export const DEFAULT_SOURCE_HEADERS: Readonly<Record<string, string>> = { Accept: '*/*' };
+
+/** Texto legible de una respuesta no-2xx: usa `message`/`error` del body si el sistema lo manda. */
+export function describeHttpFailure(status: number, statusText: string, data: unknown): string {
+  const body = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+  const detail = [body.message, body.error].find((v): v is string => typeof v === 'string' && v.length > 0);
+  return `${status} ${statusText}${detail ? ` — ${detail}` : ''}`;
+}
 
 @Injectable()
 export class SourceHttpClient {
@@ -56,7 +74,7 @@ export class SourceHttpClient {
   async handshake(
     conn: ResolvedSourceConnection,
     hs: { method: string; path?: string; query?: Record<string, string>; body?: unknown },
-  ): Promise<{ status: number; statusText: string }> {
+  ): Promise<{ status: number; statusText: string; data: unknown }> {
     const method = hs.method.toUpperCase();
     const url = this.composeUrl(conn, { path: hs.path ?? '/', method: 'GET', query: hs.query });
     const sendsBody = method !== 'GET' && method !== 'HEAD';
@@ -70,11 +88,19 @@ export class SourceHttpClient {
       // Report any HTTP status (incl. 4xx/5xx) instead of throwing, so the test
       // can tell "auth rejected (401)" apart from "host unreachable".
       validateStatus: () => true,
+      // Sin seguir redirecciones: un 302 (p. ej. un dev tunnel que manda al login de
+      // GitHub) se reporta tal cual en vez de acabar en un 401/200 engañoso.
+      maxRedirects: 0,
     };
     config = await this.auth.applyAuth(conn, config);
 
     const resp = await axios.request(config);
-    return { status: resp.status, statusText: resp.statusText };
+    const location = resp.status >= 300 && resp.status < 400 ? resp.headers?.location : undefined;
+    if (typeof location === 'string') {
+      const target = new URL(location, url);
+      return { status: resp.status, statusText: resp.statusText, data: { message: `redirige a ${target.origin}${target.pathname} (¿login? la URL debe aceptar peticiones anónimas)` } };
+    }
+    return { status: resp.status, statusText: resp.statusText, data: resp.data };
   }
 
   /**

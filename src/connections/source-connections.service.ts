@@ -13,6 +13,10 @@ import { UpsertSourceConnectionDto } from './dto/upsert-source-connection.dto';
 import { decryptJson, encryptJson } from '../core/crypto/crypto.util';
 import { isUuid } from '../core/sql/sql-params.util';
 import type { Env } from '../config/env';
+import { SourceHttpClient } from './source-http.client';
+
+/** Ruta del handshake de aeat-connector (HANDSHAKE.md), relativa a la baseUrl de la conexión. */
+export const VENDOR_HANDSHAKE_PATH = '/handshake';
 
 /** The connection's SII-callback URL plus its one-time-visible plaintext secret. */
 export interface SiiCallbackInfo {
@@ -39,6 +43,7 @@ export class SourceConnectionsService {
     @InjectRepository(SourceConnection)
     private readonly repo: Repository<SourceConnection>,
     private readonly config: ConfigService<Env, true>,
+    private readonly client: SourceHttpClient,
   ) {}
 
   /** List connections without leaking the encrypted credentials blob. */
@@ -173,6 +178,21 @@ export class SourceConnectionsService {
     const secret = this.generateCallbackSecret();
     await this.repo.update({ id }, { siiCallbackSecretEncrypted: encryptJson(secret) });
     return { url: this.buildCallbackUrl(conn.id), secret };
+  }
+
+  /**
+   * Handshake con aeat-connector: le registra nuestra callbackUrl y el secreto con
+   * el que firmará los callbacks, y devuelve su respuesta (trae `tables`). Es
+   * idempotente en su lado, así que se puede repetir sin miedo.
+   */
+  async registerWithVendor(id: string): Promise<{ status: number; statusText: string; data: unknown }> {
+    const conn = await this.resolveById(id);
+    const { url, secret } = await this.getCallbackInfo(id);
+    return this.client.handshake(conn, {
+      method: 'POST',
+      path: VENDOR_HANDSHAKE_PATH,
+      body: { clientId: resolveClave(conn), callbackUrl: url, callbackSecret: secret },
+    });
   }
 
   /** Lean lookup for the callback controller — decrypts only the secret it needs to verify a signature. */

@@ -106,3 +106,13 @@ describe('SourceHttpClient — Accept header', () => {
     expect(headersOfCall(1).Accept).toBe('application/json');
   });
 });
+
+describe('SourceHttpClient — handshake redirect', () => {
+  it('does not follow redirects and explains where it was sent', async () => {
+    requestSpy.mockResolvedValueOnce({ ...resp(''), status: 302, statusText: 'Found', headers: { location: 'https://login.example/auth/github?pb=x' } } as AxiosResponse);
+    const r = await client.handshake(makeConn(), { method: 'POST', path: '/handshake' });
+    expect((requestSpy.mock.calls[0][0] as { maxRedirects: number }).maxRedirects).toBe(0);
+    expect(r.status).toBe(302);
+    expect((r.data as { message: string }).message).toContain('https://login.example/auth/github');
+  });
+});

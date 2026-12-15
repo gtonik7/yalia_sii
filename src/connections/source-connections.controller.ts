@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { MgmtTokenGuard } from '../core/auth/mgmt-token.guard';
 import { SourceConnectionsService } from './source-connections.service';
-import { SourceHttpClient } from './source-http.client';
+import { describeHttpFailure, extractAnnouncedTables } from './source-http.client';
 import { UpsertSourceConnectionDto } from './dto/upsert-source-connection.dto';
 
 @UseGuards(MgmtTokenGuard)
@@ -9,7 +9,6 @@ import { UpsertSourceConnectionDto } from './dto/upsert-source-connection.dto';
 export class SourceConnectionsController {
   constructor(
     private readonly service: SourceConnectionsService,
-    private readonly client: SourceHttpClient,
   ) {}
 
   @Get()
@@ -45,38 +44,37 @@ export class SourceConnectionsController {
     return this.service.getCallbackInfo(id);
   }
 
-  /** Rotate the callback secret — the old one stops verifying immediately. */
+  /**
+   * Rotate the callback secret — the old one stops verifying immediately — and
+   * re-register it with the vendor, or its callbacks would stop verifying too.
+   */
   @Post(':id/sii-callback/rotate')
-  rotateSiiCallback(@Param('id') id: string) {
-    return this.service.rotateCallbackSecret(id);
+  async rotateSiiCallback(@Param('id') id: string) {
+    const info = await this.service.rotateCallbackSecret(id);
+    try {
+      const { status, statusText, data } = await this.service.registerWithVendor(id);
+      if (status >= 200 && status < 300) return { ...info, registered: true };
+      return { ...info, registered: false, registerError: describeHttpFailure(status, statusText, data) };
+    } catch (err) {
+      return { ...info, registered: false, registerError: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   /**
-   * Real connection test: fire the connection's configured `handshake`
-   * (method + path/query/body) through its auth and report the HTTP status. The
-   * request body may override the stored handshake for ad-hoc checks; with no
-   * handshake and no override it falls back to a bare `GET` on the base URL.
-   * This is a reachability/auth check — the outbound write request is
-   * configured on each table's `write`, not here.
+   * Prueba de conexión = el handshake de aeat-connector (`POST /handshake`, ver
+   * HANDSHAKE.md): comprueba URL y token y, de paso, re-registra callbackUrl y
+   * secreto (idempotente). Si la respuesta trae tablas se informa cuántas.
    */
   @Post(':id/test')
-  async test(
-    @Param('id') id: string,
-    @Body() body: { path?: string; method?: string; query?: Record<string, string>; requestBody?: unknown },
-  ) {
+  async test(@Param('id') id: string) {
     try {
-      const conn = await this.service.resolveById(id);
-      const hs = {
-        method: body?.method ?? conn.handshake?.method ?? 'GET',
-        path: body?.path ?? conn.handshake?.path,
-        query: body?.query ?? conn.handshake?.query,
-        body: body?.requestBody ?? conn.handshake?.body,
-      };
-      const { status, statusText } = await this.client.handshake(conn, hs);
+      const { status, statusText, data } = await this.service.registerWithVendor(id);
       if (status >= 200 && status < 300) {
-        return { success: true, message: `OK — ${status} ${statusText}` };
+        // Si la respuesta anuncia tablas, se informa cuántas para que la UI ofrezca importarlas.
+        const tables = extractAnnouncedTables(data);
+        return { success: true, message: `OK — ${status} ${statusText}`, ...(tables ? { tablesAvailable: tables.length } : {}) };
       }
-      return { success: false, message: `El sistema respondió ${status} ${statusText}` };
+      return { success: false, message: `El sistema respondió ${describeHttpFailure(status, statusText, data)}` };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { success: false, message };

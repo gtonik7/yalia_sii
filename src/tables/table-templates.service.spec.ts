@@ -109,3 +109,47 @@ describe('TableTemplatesService — validate() write.batch.groupBy', () => {
     await expect(service.create(dto)).rejects.toThrow(/only one generic \(connectionless\) rule/);
   });
 });
+
+describe('TableTemplatesService — bulkImport()', () => {
+  let service: TableTemplatesService;
+  let existing: Set<string>;
+  let repo: Record<string, jest.Mock>;
+
+  beforeEach(() => {
+    existing = new Set(['ya-existe']);
+    repo = {
+      exists: jest.fn(async ({ where }: { where: { key: string } }) => existing.has(where.key)),
+      findOne: jest.fn(async ({ where }: { where: { key: string } }) => (existing.has(where.key) ? { key: where.key } : null)),
+      create: jest.fn((v) => v),
+      save: jest.fn((v) => v),
+      merge: jest.fn((_t, v) => v),
+    };
+    const indexes = { syncIndexes: jest.fn().mockResolvedValue(undefined) };
+    service = new TableTemplatesService(repo as never, indexes as never);
+  });
+
+  it('creates valid items, skips existing ones and reports invalid/duplicate items without stopping', async () => {
+    const res = await service.bulkImport([
+      makeDto({ key: 'nueva' }),
+      makeDto({ key: 'ya-existe' }),
+      { key: 'sin-columnas', label: 'X' },
+      makeDto({ key: 'nueva' }),
+      'basura',
+    ]);
+
+    expect(res.results.map((r) => [r.key, r.status])).toEqual([
+      ['nueva', 'created'],
+      ['ya-existe', 'skipped'],
+      ['sin-columnas', 'error'],
+      ['nueva', 'error'],
+      ['#4', 'error'],
+    ]);
+    expect(res).toMatchObject({ created: 1, updated: 0, skipped: 1, failed: 3 });
+    expect(res.results[2].error).toMatch(/columns/);
+  });
+
+  it('updates existing keys when onExisting = update', async () => {
+    const res = await service.bulkImport([makeDto({ key: 'ya-existe' })], 'update');
+    expect(res.results[0].status).toBe('updated');
+  });
+});

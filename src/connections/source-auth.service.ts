@@ -10,7 +10,9 @@ export class SourceAuthService {
     config: AxiosRequestConfig,
   ): Promise<AxiosRequestConfig> {
     const headers: Record<string, string> = { ...(config.headers as Record<string, string>) };
-    headers.Authorization = `Bearer ${conn.credentials.token}`;
+    // Tolera tokens pegados con el prefijo "Bearer " o con espacios/saltos de línea, que darían 401.
+    const token = (conn.credentials.token ?? '').trim().replace(/^bearer\s+/i, '');
+    headers.Authorization = `Bearer ${token}`;
     return { ...config, headers };
   }
 }

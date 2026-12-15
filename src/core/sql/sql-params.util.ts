@@ -1,4 +1,4 @@
-export const TABLE_KEY_RE = /^[a-z0-9-]+$/;
+export const TABLE_KEY_RE = /^[a-z0-9_-]+$/;
 export const COLUMN_KEY_RE = /^[A-Za-z0-9_.-]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

@@ -209,7 +209,7 @@ export class WriteConfigDto {
 
 export class UpsertTableTemplateDto {
     @IsString()
-    @Matches(/^[a-z0-9-]+$/, { message: 'key: lowercase letters, digits and hyphens only' })
+    @Matches(/^[a-z0-9_-]+$/, { message: ({ value }) => `La clave "${String(value)}" solo admite minúsculas, números, guiones (-) y guiones bajos (_); sin espacios ni mayúsculas` })
     key!: string;
 
     @IsString()
