@@ -1,5 +1,6 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
 import { MgmtTokenGuard } from '../core/auth/mgmt-token.guard';
+import { DEFAULT_SOURCE_HEADERS } from '../connections/source-http.client';
 
 export interface SatelliteUiSurface {
     key: string;
@@ -47,7 +48,7 @@ export class CapabilitiesController {
                     label: 'Conexiones',
                     kind: 'source-connections',
                     requiresConnection: false,
-                    config: { allowedAuthTypes: ['bearer'], siiCallback: true, hasPagination: false },
+                    config: { allowedAuthTypes: ['bearer'], siiCallback: true, hasPagination: false, defaultHeaders: DEFAULT_SOURCE_HEADERS },
                 },
                 {
                     key: 'tables',

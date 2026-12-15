@@ -92,3 +92,17 @@ describe('SourceHttpClient — send() (row write-back)', () => {
     expect((requestSpy.mock.calls[0][0] as { validateStatus?: () => boolean }).validateStatus?.()).toBe(true);
   });
 });
+
+describe('SourceHttpClient — Accept header', () => {
+  const headersOfCall = (i: number) => (requestSpy.mock.calls[i][0] as { headers: Record<string, string> }).headers;
+
+  it('sends Accept: */* by default and lets the connection override it', async () => {
+    requestSpy.mockResolvedValue(resp({}));
+
+    await client.send(makeConn(), { method: 'POST', path: '/invoice/batch' }, {});
+    expect(headersOfCall(0).Accept).toBe('*/*');
+
+    await client.send({ ...makeConn(), defaultHeaders: { Accept: 'application/json' } }, { method: 'POST', path: '/invoice/batch' }, {});
+    expect(headersOfCall(1).Accept).toBe('application/json');
+  });
+});

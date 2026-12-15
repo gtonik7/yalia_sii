@@ -16,6 +16,12 @@ export interface SourceRequest {
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
+/**
+ * Cabeceras que lleva toda petición salvo que la conexión las sobrescriba en
+ * `defaultHeaders`. Se publican también en capabilities para que el form las precargue.
+ */
+export const DEFAULT_SOURCE_HEADERS: Readonly<Record<string, string>> = { Accept: '*/*' };
+
 @Injectable()
 export class SourceHttpClient {
   private readonly logger = new Logger(SourceHttpClient.name);
@@ -58,7 +64,7 @@ export class SourceHttpClient {
     let config: AxiosRequestConfig = {
       url,
       method,
-      headers: { Accept: 'application/json', ...conn.defaultHeaders },
+      headers: { ...DEFAULT_SOURCE_HEADERS, ...conn.defaultHeaders },
       data: sendsBody ? hs.body : undefined,
       timeout: REQUEST_TIMEOUT_MS,
       // Report any HTTP status (incl. 4xx/5xx) instead of throwing, so the test
@@ -86,7 +92,7 @@ export class SourceHttpClient {
     let config: AxiosRequestConfig = {
       url,
       method: req.method,
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...conn.defaultHeaders },
+      headers: { ...DEFAULT_SOURCE_HEADERS, 'Content-Type': 'application/json', ...conn.defaultHeaders },
       data: body,
       timeout: REQUEST_TIMEOUT_MS,
       validateStatus: () => true,
