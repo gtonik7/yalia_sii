@@ -68,7 +68,7 @@ export function mapVendorResult(payload: unknown): MappedVendorResult {
 
     const parentState = typeof obj.state === 'string' && obj.state ? obj.state : undefined;
     const parentErrorCode = typeof obj.errorCode === 'string' && obj.errorCode ? obj.errorCode : undefined;
-    const parentErrorMessage = typeof obj.errorMessage === 'string' && obj.errorMessage ? obj.errorMessage : undefined;
+    const parentErrorMessage = errorMessageOf(obj, parentState);
 
     const nestedRows = findNestedRows(obj);
     if (nestedRows) {
@@ -80,7 +80,7 @@ export function mapVendorResult(payload: unknown): MappedVendorResult {
           internalRef: String(internalRef),
           submissionStatus: state ?? 'unknown',
           errorCode: (typeof nested.errorCode === 'string' && nested.errorCode ? nested.errorCode : undefined) ?? parentErrorCode,
-          errorMessage: (typeof nested.errorMessage === 'string' && nested.errorMessage ? nested.errorMessage : undefined) ?? parentErrorMessage,
+          errorMessage: errorMessageOf(nested, state) ?? parentErrorMessage,
           raw: nested,
         });
       }
@@ -113,6 +113,16 @@ export function mapVendorResult(payload: unknown): MappedVendorResult {
   }
 
   return { lineItems, batchItems };
+}
+
+/**
+ * aeat-connector puts AEAT's error text in `siiResponse`; on `CORRECTO` that
+ * field holds the CSV instead, so it's only an error message on other states.
+ */
+function errorMessageOf(obj: Record<string, unknown>, state: string | undefined): string | undefined {
+  if (typeof obj.errorMessage === 'string' && obj.errorMessage) return obj.errorMessage;
+  if (state !== 'CORRECTO' && typeof obj.siiResponse === 'string' && obj.siiResponse) return obj.siiResponse;
+  return undefined;
 }
 
 /** Finds the first array property of `obj` whose elements are all objects carrying their own `internal_ref`. */

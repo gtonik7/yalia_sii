@@ -27,6 +27,17 @@ describe('mapVendorResult', () => {
     expect(result.lineItems.map((r) => r.submissionStatus)).toEqual(['CORRECTO', 'ERROR']);
   });
 
+  it('takes the AEAT error text from siiResponse, but not the CSV of a CORRECTO result', () => {
+    const result = mapVendorResult([
+      { internal_ref: 'a1', state: 'CORRECTO', errorCode: null, siiResponse: 'CSV-DEVUELTO-POR-AEAT' },
+      { internal_ref: 'a2', state: 'INCORRECTO', errorCode: '1247', siiResponse: 'El importe de la base imponible...' },
+      { internal_ref: 'a3', state: 'PARCIALMENTE_CORRECTO', siiResponse: 'Aceptada con errores', errorMessage: 'explicit' },
+    ]);
+
+    expect(result.lineItems.map((r) => r.errorMessage)).toEqual([undefined, 'El importe de la base imponible...', 'explicit']);
+    expect(result.lineItems[1].errorCode).toBe('1247');
+  });
+
   it('skips items with no internal_ref and no batch_ref — nothing to correlate them to', () => {
     const result = mapVendorResult([{ state: 'ERROR' }, { state: 'CORRECTO', internal_ref: 'a2' }]);
 
