@@ -1475,10 +1475,9 @@ describe('TableWriteBatchService — schedule-mode full sweep (table.write.batch
     await batchService.submitAllQueued(overrideTpl);
 
     expect(sendMock).toHaveBeenCalledTimes(2); // never merged into one call despite sharing table/connection
-    const rowIdA1 = await rowIdForDataId('orders', 'A1');
-    const rowIdA2 = await rowIdForDataId('orders', 'A2');
-    const createCall = sendMock.mock.calls.find((c: unknown[]) => payloadRows(c).some((r) => r.id === rowIdA1));
-    const updateCall = sendMock.mock.calls.find((c: unknown[]) => payloadRows(c).some((r) => r.id === rowIdA2));
+    // Payload items are `{internal_ref: <row uuid>, ...data}`, so `id` is the data id.
+    const createCall = sendMock.mock.calls.find((c: unknown[]) => payloadRows(c).some((r) => r.id === 'A1'));
+    const updateCall = sendMock.mock.calls.find((c: unknown[]) => payloadRows(c).some((r) => r.id === 'A2'));
     expect(createCall![1]).toEqual({ method: 'POST', path: '/invoices', query: undefined });
     expect(updateCall![1]).toEqual({ method: 'PATCH', path: '/invoices/{id}', query: undefined });
   });
@@ -1510,22 +1509,23 @@ describe('TableWriteBatchService — submitByIds (force-submit a selection, tabl
     batchService = new TableWriteBatchService(templatesStub as never, service, dataSource);
   }
 
-  it('submits only the selected queued/error rows and skips already accepted/pending ones', async () => {
+  it('submits the selected queued/error/pending rows and skips only the already accepted ones', async () => {
     const tpl = makeTemplate({ idField: 'id', write: { scheduled: true, connections: [{ connectionId: 'conn-1', method: 'POST', path: '/invoices' }], batch: { groupBy: [] } } });
     build(tpl);
     await service.ingest(tpl, [{ id: 'A1' }, { id: 'A2' }, { id: 'A3' }], 'conn-1', 't1');
-    // A2 already accepted by SII provider (pending), A3 already terminal (CORRECTO) — must not be re-sent.
+    // A2 sent without a vendor result yet (pending): re-sendable by force-submit (the FE asks for an
+    // extra confirmation first). A3 already terminal (CORRECTO) — must not be re-sent.
     await dataSource.query(`UPDATE table_rows SET submission_status = 'pending' WHERE table_key = 'orders' AND (data ->> 'id') = 'A2'`);
     await dataSource.query(`UPDATE table_rows SET submission_status = 'CORRECTO' WHERE table_key = 'orders' AND (data ->> 'id') = 'A3'`);
 
     const ids = await Promise.all(['A1', 'A2', 'A3'].map((d) => rowIdForDataId('orders', d)));
     const result = await batchService.submitByIds('orders', ids);
 
-    expect(result).toEqual({ submitted: 1, skipped: 2 });
+    expect(result).toEqual({ submitted: 2, skipped: 1 });
     expect(sendMock).toHaveBeenCalledTimes(1);
-    expect(payloadRows(sendMock.mock.calls[0]).map((r) => r.id)).toEqual(['A1']); // only A1 sent
+    expect(payloadRows(sendMock.mock.calls[0]).map((r) => r.id).sort()).toEqual(['A1', 'A2']); // A3 not sent
     expect(await submissionStatusForDataId('orders', 'A1')).toBe('pending'); // freshly sent → provider ack
-    expect(await submissionStatusForDataId('orders', 'A2')).toBe('pending'); // untouched
+    expect(await submissionStatusForDataId('orders', 'A2')).toBe('pending'); // re-sent → provider ack
     expect(await submissionStatusForDataId('orders', 'A3')).toBe('CORRECTO'); // untouched
   });
 

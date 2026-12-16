@@ -106,7 +106,7 @@ describe('TableTemplatesService — validate() write.batch.groupBy', () => {
       },
     });
 
-    await expect(service.create(dto)).rejects.toThrow(/only one generic \(connectionless\) rule/);
+    await expect(service.create(dto)).rejects.toThrow(/only have one generic \(connectionless\) rule/);
   });
 });
 
