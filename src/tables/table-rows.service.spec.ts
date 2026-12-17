@@ -311,6 +311,20 @@ describe('TableRowsService — reload never re-queues a row already presented ("
     expect(state).toEqual({ submission_status: 'pending', batch_id: 'B-1' });
     expect(await submissionStatusForDataId('orders', 'Q1')).toBe('queued');
   });
+
+  it('re-queues it when the reload brings changed data, so the new version gets presented', async () => {
+    const service = new TableRowsService(dataSource, {} as never, {} as never, { record: async () => ({}) } as never, { emit: async () => {} } as never);
+    const tpl = makeTemplate({ idField: 'id', write: { scheduled: true, connections: [{ connectionId: 'conn-1', method: 'POST', path: '/invoices' }] } });
+
+    await service.ingest(tpl, [{ id: 'P1', total: 10 }], 'conn-1', 't1');
+    const p1 = await rowIdForDataId('orders', 'P1');
+    await dataSource.query(`UPDATE table_rows SET submission_status = 'pending', batch_id = 'B-1' WHERE id = $1`, [p1]);
+
+    await service.ingest(tpl, [{ id: 'P1', total: 12 }], 'conn-1', 't2');
+
+    const [state] = await dataSource.query(`SELECT submission_status, batch_id, data FROM table_rows WHERE id = $1`, [p1]);
+    expect(state).toEqual({ submission_status: 'queued', batch_id: null, data: { id: 'P1', total: 12 } });
+  });
 });
 
 describe('TableRowsService — getStats (reconciliation)', () => {

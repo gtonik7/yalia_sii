@@ -253,7 +253,11 @@ export class TableRowsService {
                     // touch them again, ever); a row that loses the guard is simply
                     // absent from RETURNING (Postgres treats a no-op conflict as neither
                     // inserted nor updated) — that gap is what skippedStale counts.
-                    const correctoGuard = `lower(coalesce(table_rows.submission_status, '')) <> 'correcto'`;
+                    // A row already presented and awaiting its result ('pending') is left alone
+                    // when the reload brings the same data — re-queuing it would present it twice.
+                    // Changed data does go through and re-queues it, so the new version is sent.
+                    const correctoGuard = `lower(coalesce(table_rows.submission_status, '')) <> 'correcto'
+               AND NOT (lower(coalesce(table_rows.submission_status, '')) = 'pending' AND table_rows.data = EXCLUDED.data)`;
                     const recencyGuard = recencyField
                         ? ` AND COALESCE((table_rows.data ->> ${sqlStringLiteral(recencyField)})::numeric, -1)
                  <= COALESCE((EXCLUDED.data ->> ${sqlStringLiteral(recencyField)})::numeric, -1)`
@@ -1461,16 +1465,12 @@ export class TableRowsService {
     private async markQueued(manager: EntityManager, template: TableTemplate, ids: string[], status: 'queued' | 'revisado' = 'queued'): Promise<void> {
         if (!template.write || !ids.length) return;
         const groupIdSql = buildGroupIdSql(template.write.batch?.groupBy ?? []);
-        // A (re)load ('queued') must not re-queue a row already presented and
-        // awaiting its result: the sweep would present it a second time. An
-        // explicit edit ('revisado') still re-queues it on purpose.
-        const skipInFlight = status === 'queued' ? ` AND lower(coalesce(submission_status, '')) <> 'pending'` : '';
         await manager.query(
             `UPDATE table_rows
          SET submission_status = $2, batch_id = NULL, sii_response = NULL,
              write_status = NULL, write_error = NULL, last_written_at = NULL,
              group_id = ${groupIdSql}
-         WHERE id = ANY($1::uuid[])${skipInFlight}`,
+         WHERE id = ANY($1::uuid[])`,
             [ids, status]
         );
     }
