@@ -1479,10 +1479,10 @@ export class TableRowsService {
      * Igual que `markQueued` pero deja las filas en `submission_status='staged'`
      * (NO barrible) y estampa `load_id`, para retener una carga fragmentada hasta
      * que esté completa. `group_id` se materializa igual (así el flip a 'queued'
-     * ya deja los grupos listos para agrupar). Re-estadía las que aún no salieron
-     * y las 'pending' que llegan aquí, que siempre traen datos nuevos (el upsert
-     * de `ingest` deja fuera una 'pending' recargada idéntica): así se presenta la
-     * versión nueva al sellar. No toca 'correcto' ni 'ERROR'.
+     * ya deja los grupos listos para agrupar). Misma regla que `markQueued`: re-estadía
+     * toda fila que le pasa el upsert de `ingest`, que ya deja fuera las 'correcto' y
+     * las 'pending' recargadas idénticas. Así una corrección (también de una fila en
+     * 'ERROR') se presenta al sellar la carga.
      */
     private async markStaged(manager: EntityManager, template: TableTemplate, ids: string[], loadId: string): Promise<void> {
         if (!template.write || !ids.length) return;
@@ -1492,8 +1492,7 @@ export class TableRowsService {
          SET submission_status = 'staged', load_id = $2, batch_id = NULL, sii_response = NULL,
              write_status = NULL, write_error = NULL, last_written_at = NULL,
              group_id = ${groupIdSql}
-         WHERE id = ANY($1::uuid[])
-           AND (submission_status IS NULL OR submission_status IN ('staged', 'queued', 'revisado', 'pending'))`,
+         WHERE id = ANY($1::uuid[])`,
             [ids, loadId]
         );
     }

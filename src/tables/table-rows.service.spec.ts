@@ -1877,6 +1877,17 @@ describe('TableRowsService — load staging & sealing (batched ingestion units)'
     expect(p2.batch_id).toBe('B-1');
   });
 
+  it('a load re-stages a row rejected by SII ("ERROR") and presents it on seal, like a plain reload', async () => {
+    await service.ingest(stagedTpl, [{ id: 'E1', counterpartyTaxId: 'B123', total: 10 }], 'conn-1', 't');
+    await dataSource.query(`UPDATE table_rows SET submission_status = 'ERROR', batch_id = 'B-2' WHERE (data->>'id') = 'E1'`);
+
+    await service.ingest(stagedTpl, [{ id: 'E1', counterpartyTaxId: 'B123', total: 11 }], 'conn-1', 't', { loadId: 'L7', batchIndex: 0 });
+    expect(await statusOf('E1')).toBe('staged');
+
+    await service.sealLoad(stagedTpl, 'L7', 1, 'conn-1');
+    expect(await statusOf('E1')).toBe('queued');
+  });
+
   it('force-submit never expands into staged rows (neither by id nor by group sibling)', async () => {
     await service.ingest(stagedTpl, [{ id: 'S1', counterpartyTaxId: 'B123' }], 'conn-1', 't', { loadId: 'L5', batchIndex: 0 });
     const rowId = await rowIdForDataId('orders', 'S1');
