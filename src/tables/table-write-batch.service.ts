@@ -169,7 +169,7 @@ export class TableWriteBatchService {
     // que un grupo con filas de ambas fases se divide en dos llamadas HTTP.
     const partitions = new Map<
       string,
-      { connectionId: string | null; groupValues: Record<string, string>; groupId: string | null; phase: SendPhase; rows: { id: string; data: Record<string, unknown> }[] }
+      { connectionId: string | null; groupValues: Record<string, string>; groupId: string | null; phase: SendPhase; rows: RowWithConnection[] }
     >();
     for (const row of rows) {
       const connId = row.connectionId;
@@ -179,7 +179,7 @@ export class TableWriteBatchService {
       const groupKey = row.groupId ?? JSON.stringify(groupValues);
       const key = `${connId ?? ''}::${phase}::${groupKey}`;
       const bucket = partitions.get(key) ?? { connectionId: connId, groupValues, groupId: row.groupId, phase, rows: [] };
-      bucket.rows.push({ id: row.id, data: row.data });
+      bucket.rows.push(row);
       partitions.set(key, bucket);
     }
 
@@ -203,7 +203,7 @@ export class TableWriteBatchService {
           trigger,
           groupValues: part.groupValues,
           connectionId: part.connectionId,
-          markRowIds: part.rows.map((r) => r.id),
+          claim: part.rows,
           phase: part.phase,
         });
         if (result?.status === 'error') {
@@ -220,6 +220,7 @@ export class TableWriteBatchService {
           groupValues: groupBy.length ? part.groupValues : null,
           connectionId: part.connectionId,
           phase: part.phase,
+          claim: rowsChunk,
         });
         if (result?.status === 'error') {
           this.logger.warn(`Submit table=${template.key} batch=${result.batchId} failed: ${result.error}`);

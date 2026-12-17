@@ -10,6 +10,8 @@ export interface RowWithConnection {
   groupId: string | null;
   /** `table_rows.submission_status` — used by `partitionAndSubmit` to pick the create vs update send target. */
   submissionStatus: string | null;
+  /** `table_rows.batch_id` as read — with `submissionStatus`, the compare-and-set key `submitGroup` claims the row on. */
+  batchId: string | null;
 }
 
 /** Raw column shape shared by every fetch below. */
@@ -19,10 +21,11 @@ interface RowRecord {
   connection_id: string | null;
   group_id: string | null;
   submission_status: string | null;
+  batch_id: string | null;
 }
 
 function toRowWithConnection(r: RowRecord): RowWithConnection {
-  return { id: r.id, data: r.data, connectionId: r.connection_id, groupId: r.group_id, submissionStatus: r.submission_status };
+  return { id: r.id, data: r.data, connectionId: r.connection_id, groupId: r.group_id, submissionStatus: r.submission_status, batchId: r.batch_id };
 }
 
 /**
@@ -67,7 +70,7 @@ export async function fetchRowsByIds(
   ];
   if (connectionId) where.push(`connection_id = ${p.push(connectionId)}`);
   const rows: RowRecord[] = await dataSource.query(
-    `SELECT id, data, connection_id, group_id, submission_status FROM table_rows WHERE ${where.join(' AND ')} ORDER BY created_at`,
+    `SELECT id, data, connection_id, group_id, submission_status, batch_id FROM table_rows WHERE ${where.join(' AND ')} ORDER BY created_at`,
     p.all,
   );
   return rows.map(toRowWithConnection);
@@ -103,7 +106,7 @@ export async function fetchQueuedRowsCapped(
   // nunca se parte por el tope del cron.
   const rows: RowRecord[] = await dataSource.query(
     `WITH candidate AS (
-       SELECT id, data, connection_id, group_id, submission_status, created_at,
+       SELECT id, data, connection_id, group_id, submission_status, batch_id, created_at,
               coalesce(group_id, id::text) AS grp
        FROM table_rows
        WHERE ${where.join(' AND ')}
@@ -121,7 +124,7 @@ export async function fetchQueuedRowsCapped(
      chosen AS (
        SELECT grp FROM ranked WHERE cum <= ${limitParam} OR rn = 1
      )
-     SELECT c.id, c.data, c.connection_id, c.group_id, c.submission_status
+     SELECT c.id, c.data, c.connection_id, c.group_id, c.submission_status, c.batch_id
      FROM candidate c JOIN chosen ch ON ch.grp = c.grp
      ORDER BY c.created_at`,
     p.all,
@@ -154,7 +157,7 @@ export async function fetchRowsByGroupIds(
   ];
   if (connectionId) where.push(`connection_id = ${p.push(connectionId)}`);
   const rows: RowRecord[] = await dataSource.query(
-    `SELECT id, data, connection_id, group_id, submission_status FROM table_rows WHERE ${where.join(' AND ')} ORDER BY created_at`,
+    `SELECT id, data, connection_id, group_id, submission_status, batch_id FROM table_rows WHERE ${where.join(' AND ')} ORDER BY created_at`,
     p.all,
   );
   return rows.map(toRowWithConnection);
@@ -179,7 +182,7 @@ export async function fetchGroupMembers(
   const where = [`table_key = ${p.push(tableKey)}`, `group_id = ${p.push(groupId)}`];
   if (connectionId) where.push(`connection_id = ${p.push(connectionId)}`);
   const rows: RowRecord[] = await dataSource.query(
-    `SELECT id, data, connection_id, group_id, submission_status FROM table_rows WHERE ${where.join(' AND ')} ORDER BY created_at`,
+    `SELECT id, data, connection_id, group_id, submission_status, batch_id FROM table_rows WHERE ${where.join(' AND ')} ORDER BY created_at`,
     p.all,
   );
   return rows.map(toRowWithConnection);

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +12,13 @@ import type { DomainEvent } from '../outbox/domain-event.types';
 import { assertColumnKey, assertTableKey, escapeLike, isUuid, ParamList, sqlStringLiteral } from '../core/sql/sql-params.util';
 import { buildCollapsedPayloadItem } from './write-collapse.util';
 import type { LoadMeta } from '../operations/operation.interface';
+import type { RowWithConnection } from './write-sweep-query.util';
+
+/** A row as the sweep read it: the state `claimForSend` compares against. */
+export type SendClaim = Pick<RowWithConnection, 'id' | 'submissionStatus' | 'batchId'>;
+
+/** Another send changed a row between our read and our claim. */
+class ClaimLostError extends Error {}
 
 /** Loosely matches ISO 8601 date/datetime strings — guards the timestamptz cast in query()'s date-range filter. */
 const ISO_DATETIME_RE = String.raw`^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$`;
@@ -142,6 +149,8 @@ const RESERVED_AGG_DIMS: Record<string, { expr: string; label: string; isDate: b
 
 @Injectable()
 export class TableRowsService {
+    private readonly logger = new Logger(TableRowsService.name);
+
     constructor(
         @InjectDataSource() private readonly dataSource: DataSource,
         private readonly connections: SourceConnectionsService,
@@ -1143,7 +1152,15 @@ export class TableRowsService {
     async submitGroup(
         template: TableTemplate,
         rows: { id: string; data: Record<string, unknown> }[],
-        opts?: { trigger?: 'schedule' | 'manual'; groupValues?: Record<string, string> | null; connectionId?: string | null; markRowIds?: string[]; phase?: SendPhase }
+        opts?: {
+            trigger?: 'schedule' | 'manual';
+            groupValues?: Record<string, string> | null;
+            connectionId?: string | null;
+            markRowIds?: string[];
+            phase?: SendPhase;
+            /** Rows to mark, as they were read; claimed atomically before sending (see claimForSend). */
+            claim?: SendClaim[];
+        }
     ): Promise<{ batchId: string; status: 'sent' | 'error'; error?: string } | null> {
         if (!rows.length) return null;
         if (!template.write) {
@@ -1157,7 +1174,7 @@ export class TableRowsService {
         // (cron/non-collapse). Everything that WRITES status uses `markIds`, so
         // context lines are shipped but never re-marked or downgraded on error.
         const ids = rows.map((r) => r.id);
-        const markIds = opts?.markRowIds ?? ids;
+        const markIds = opts?.claim?.map((c) => c.id) ?? opts?.markRowIds ?? ids;
         const trigger = opts?.trigger ?? 'schedule';
         const groupValues = opts?.groupValues ?? null;
         // Each group submits through the connection its rows were ingested under
@@ -1215,6 +1232,13 @@ export class TableRowsService {
             ? [buildCollapsedPayloadItem(camelRows, groupByKeys, collapse.rowsField || 'rows', batchId)]
             : camelRows.map((r) => ({ internal_ref: r.id, ...r.data }));
         let payloadPreview: unknown;
+
+        // Cron, hub-triggered sweep and "Forzar envío" can read the same rows at
+        // once; only the one that wins the claim sends, so a row never goes twice.
+        if (opts?.claim && !(await this.claimForSend(batchId, opts.claim))) {
+            this.logger.warn(`Submit table=${template.key} skipped: rows already claimed by another send`);
+            return null;
+        }
 
         try {
             // Always resolve the actual ingest connection (not `rule.connectionId`,
@@ -1348,6 +1372,42 @@ export class TableRowsService {
         });
     }
 
+    /**
+     * All-or-nothing compare-and-set: moves every row to `pending` under the new
+     * `batchId`, but only if it still has the status and batch it was read with.
+     * Any row changed since (claimed by a concurrent send, edited, re-ingested)
+     * rolls the whole claim back, so a group never goes out half-claimed.
+     * shortcut: a crash between this claim and the send's outcome leaves rows
+     * `pending` with no callback; they are re-sent by hand ("Forzar envío"),
+     * same as a lost vendor callback.
+     */
+    private async claimForSend(batchId: string, claim: SendClaim[]): Promise<boolean> {
+        if (!claim.length) return false;
+        const p = new ParamList();
+        const values = claim.map((c) => `(${p.push(c.id)}::uuid, ${p.push(c.submissionStatus)}::text, ${p.push(c.batchId)}::text)`).join(', ');
+        const batchParam = p.push(batchId);
+        try {
+            await this.dataSource.transaction(async (m) => {
+                // UPDATE ... RETURNING via query() yields [rows, rowCount].
+                const [claimed]: [{ id: string }[], number] = await m.query(
+                    `UPDATE table_rows AS t
+             SET submission_status = 'pending', batch_id = ${batchParam}
+             FROM (VALUES ${values}) AS v(id, status, batch_id)
+             WHERE t.id = v.id
+               AND t.submission_status IS NOT DISTINCT FROM v.status
+               AND t.batch_id IS NOT DISTINCT FROM v.batch_id
+             RETURNING t.id`,
+                    p.all
+                );
+                if (claimed.length !== claim.length) throw new ClaimLostError();
+            });
+            return true;
+        } catch (err) {
+            if (err instanceof ClaimLostError) return false;
+            throw err;
+        }
+    }
+
     /** Construye el evento de dominio saliente de un desenlace de `submitGroup`. */
     private buildEmittedEvent(args: {
         template: TableTemplate;
@@ -1401,12 +1461,16 @@ export class TableRowsService {
     private async markQueued(manager: EntityManager, template: TableTemplate, ids: string[], status: 'queued' | 'revisado' = 'queued'): Promise<void> {
         if (!template.write || !ids.length) return;
         const groupIdSql = buildGroupIdSql(template.write.batch?.groupBy ?? []);
+        // A (re)load ('queued') must not re-queue a row already presented and
+        // awaiting its result: the sweep would present it a second time. An
+        // explicit edit ('revisado') still re-queues it on purpose.
+        const skipInFlight = status === 'queued' ? ` AND lower(coalesce(submission_status, '')) <> 'pending'` : '';
         await manager.query(
             `UPDATE table_rows
          SET submission_status = $2, batch_id = NULL, sii_response = NULL,
              write_status = NULL, write_error = NULL, last_written_at = NULL,
              group_id = ${groupIdSql}
-         WHERE id = ANY($1::uuid[])`,
+         WHERE id = ANY($1::uuid[])${skipInFlight}`,
             [ids, status]
         );
     }

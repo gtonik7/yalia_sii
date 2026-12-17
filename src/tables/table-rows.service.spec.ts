@@ -296,6 +296,23 @@ describe('TableRowsService — ingest never touches a row already accepted by SI
   });
 });
 
+describe('TableRowsService — reload never re-queues a row already presented ("pending")', () => {
+  it('keeps a pending row pending (and its batch) when the same file is ingested again', async () => {
+    const service = new TableRowsService(dataSource, {} as never, {} as never, { record: async () => ({}) } as never, { emit: async () => {} } as never);
+    const tpl = makeTemplate({ idField: 'id', write: { scheduled: true, connections: [{ connectionId: 'conn-1', method: 'POST', path: '/invoices' }] } });
+
+    await service.ingest(tpl, [{ id: 'P1' }, { id: 'Q1' }], 'conn-1', 't1');
+    const p1 = await rowIdForDataId('orders', 'P1');
+    await dataSource.query(`UPDATE table_rows SET submission_status = 'pending', batch_id = 'B-1' WHERE id = $1`, [p1]);
+
+    await service.ingest(tpl, [{ id: 'P1' }, { id: 'Q1' }], 'conn-1', 't2');
+
+    const [state] = await dataSource.query(`SELECT submission_status, batch_id FROM table_rows WHERE id = $1`, [p1]);
+    expect(state).toEqual({ submission_status: 'pending', batch_id: 'B-1' });
+    expect(await submissionStatusForDataId('orders', 'Q1')).toBe('queued');
+  });
+});
+
 describe('TableRowsService — getStats (reconciliation)', () => {
   let service: TableRowsService;
 
@@ -1186,6 +1203,33 @@ describe('TableWriteBatchService — schedule-mode full sweep (table.write.batch
     templatesStub = { getByKey: jest.fn().mockResolvedValue(tpl) };
     batchService = new TableWriteBatchService(templatesStub as never, service, dataSource);
   }
+
+  it('two overlapping sweeps send every row exactly once', async () => {
+    build();
+    // Slow vendor: both sweeps read the queued rows before either send returns.
+    sendMock.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+      return { status: 202, data: {} };
+    });
+    await service.ingest(
+      tpl,
+      [
+        { id: 'A1', counterpartyTaxId: 'B123' },
+        { id: 'A2', counterpartyTaxId: 'B123' },
+        { id: 'A3', counterpartyTaxId: 'B123' },
+        { id: 'A4', counterpartyTaxId: 'C456' },
+      ],
+      'conn-1',
+      't1',
+    );
+
+    await Promise.all([batchService.submitAllQueued(tpl), batchService.submitAllQueued(tpl, 'manual')]);
+
+    const sent = sendMock.mock.calls.flatMap((call) => payloadRows(call).map((r) => r.id)).sort();
+    expect(sent).toEqual(['A1', 'A2', 'A3', 'A4']);
+    const states = await submissionState('orders');
+    expect(states.every((r) => r.submission_status === 'pending')).toBe(true);
+  });
 
   it('partitions queued rows by groupBy and chunks each partition by maxBatchSize, without leaking across groups', async () => {
     build();
