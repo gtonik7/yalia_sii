@@ -40,7 +40,9 @@ export class OutboxDrainCron {
       }
 
       try {
-        await this.queue.add('event', this.toEnvelope(item), DEFAULT_JOB_OPTS);
+        // jobId estable: si `markDrained` falla tras publicar, el siguiente ciclo
+        // vuelve a publicar el evento y BullMQ descarta el duplicado.
+        await this.queue.add('event', this.toEnvelope(item), { ...DEFAULT_JOB_OPTS, jobId: item.id });
         await this.store.markDrained(item.id);
         this.logger.log(
           `Drained event ${item.id} operation=${item.event.operation} → hub-events`,
