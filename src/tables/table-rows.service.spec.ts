@@ -1861,6 +1861,22 @@ describe('TableRowsService — load staging & sealing (batched ingestion units)'
     expect(await statusOf('W1')).toBe('queued');
   });
 
+  it('a load re-stages a pending row only when it brings changed data, and presents it on seal', async () => {
+    await service.ingest(stagedTpl, [{ id: 'P1', counterpartyTaxId: 'B123', total: 10 }, { id: 'P2', counterpartyTaxId: 'B123', total: 5 }], 'conn-1', 't');
+    await dataSource.query(`UPDATE table_rows SET submission_status = 'pending', batch_id = 'B-1' WHERE (data->>'id') IN ('P1', 'P2')`);
+
+    // Corrected file: P1 changes, P2 comes back identical.
+    await service.ingest(stagedTpl, [{ id: 'P1', counterpartyTaxId: 'B123', total: 12 }, { id: 'P2', counterpartyTaxId: 'B123', total: 5 }], 'conn-1', 't', { loadId: 'L6', batchIndex: 0 });
+    expect(await statusOf('P1')).toBe('staged');
+    expect(await statusOf('P2')).toBe('pending');
+
+    await service.sealLoad(stagedTpl, 'L6', 1, 'conn-1');
+    expect(await statusOf('P1')).toBe('queued');
+    expect(await statusOf('P2')).toBe('pending');
+    const [p2] = await dataSource.query(`SELECT batch_id FROM table_rows WHERE (data->>'id') = 'P2'`);
+    expect(p2.batch_id).toBe('B-1');
+  });
+
   it('force-submit never expands into staged rows (neither by id nor by group sibling)', async () => {
     await service.ingest(stagedTpl, [{ id: 'S1', counterpartyTaxId: 'B123' }], 'conn-1', 't', { loadId: 'L5', batchIndex: 0 });
     const rowId = await rowIdForDataId('orders', 'S1');
